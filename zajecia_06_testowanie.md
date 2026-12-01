@@ -40,12 +40,12 @@ Test kodu przechodzi, a system i tak nie działa — bo zmieniło się źródło
 
 Od podstawy do wierzchołka:
 
-1. **Testy jednostkowe** — pojedyncze funkcje, milisekundy, uruchamiane przy każdej zmianie. Powinno ich być najwięcej.
-2. **Testy danych** — schemat i niezmienniki na małej próbce. Szybkie, uruchamiane razem z jednostkowymi.
-3. **Testy modelu** — trening na próbce i sprawdzenie progu jakości oraz zachowania. Wolniejsze, ale nadal liczone w sekundach.
-4. **Testy integracyjne potoku** — cały przebieg na małych danych. Najwolniejsze, uruchamiane rzadziej.
+1. **Testy jednostkowe** — sprawdzają pojedyncze funkcje, trwają zwykle milisekundy i są uruchamiane przy każdej zmianie. Powinno ich być najwięcej. *Przykład: sprawdzenie, czy funkcja uzupełniająca braki w danych poprawnie obsługuje pustą kolumnę.*
+2. **Testy danych** — sprawdzają schemat i niezmienniki, często na małej próbce; są szybkie i uruchamiane razem z testami jednostkowymi. *Przykład: sprawdzenie, czy kolumna `wiek` zawiera liczby z dozwolonego zakresu.*
+3. **Testy modelu** — sprawdzają jakość i zachowanie modelu, np. po treningu na małej próbce. Są wolniejsze, ale powinny nadal trwać sekundy. *Przykład: sprawdzenie, czy model poprawnie klasyfikuje kilka ustalonych przypadków i osiąga minimalny wynik na małym zbiorze kontrolnym.*
+4. **Testy integracyjne potoku** — sprawdzają, czy cały proces działa od początku do końca, zwykle na małych danych. Są najwolniejsze, dlatego uruchamia się je rzadziej. *Przykład: uruchomienie przygotowania danych, treningu i oceny oraz sprawdzenie, czy powstał raport z metrykami.*
 
-Zestaw, który wykonuje się dwie minuty, będzie uruchamiany. Zestaw, który wykonuje się dwadzieścia minut, zostanie wyłączony. Dlatego testy modelu wykonuje się na **próbce** danych, a pełny trening zostaje w potoku, nie w testach.
+Testy są najbardziej użyteczne, gdy uruchamia się je często — na przykład po każdej zmianie kodu. Jeśli cały zestaw trwa bardzo długo, łatwo zacząć pomijać jego uruchamianie, a wtedy błędy są wykrywane później. Dlatego testy modelu i integracyjne powinny korzystać z **małej, reprezentatywnej próbki** danych: ich zadaniem jest szybko sprawdzić, czy kod i proces działają oraz czy model spełnia podstawowe warunki. Nie zastępują one jednak pełnego treningu ani rzetelnej oceny końcowej. Pełny trening na docelowych danych wykonuje się w potoku — osobnym procesie uruchamianym np. po zmianie danych lub według harmonogramu — a jego wynik ocenia się na ustalonym zbiorze kontrolnym.
 
 ## 4. Testy progu jakości
 
@@ -65,26 +65,73 @@ Ten sam mechanizm posłuży później jako bramka jakości blokująca promocję 
 
 ## 5. Testy zachowania modelu
 
-Metryka mówi, jak często model się myli. Nie mówi, **czy zachowuje się sensownie**. Do tego służą trzy rodzaje testów zachowania:
+Metryka, np. accuracy, podsumowuje jakość modelu na wielu przykładach. Nie gwarantuje jednak, że model zachowuje się zgodnie z oczekiwaniami w konkretnej sytuacji. **Testy zachowania** sprawdzają takie oczekiwania: podają modelowi przygotowane dane i porównują jego odpowiedź z wymaganym wynikiem lub inną odpowiedzią.
 
-- **Testy niezmienniczości** — zmiana, która nie powinna wpływać na wynik, nie zmienia predykcji. Przykłady: dodanie nieużywanej kolumny, zmiana kolejności kolumn, zmiana wielkości liter w tekście.
-- **Testy kierunkowe** — zmiana, która powinna wpływać na wynik w określony sposób, faktycznie tak działa. Przykład: zwiększenie wartości cechy skorelowanej dodatnio z klasą nie powinno obniżać przewidywanego prawdopodobieństwa tej klasy.
-- **Testy minimalnej funkcjonalności** — zestaw prostych, oczywistych przypadków, które model musi rozwiązać poprawnie, nawet jeśli globalna metryka jest wysoka.
+### Testy niezmienniczości
 
-Taki test wykrywa problemy, których metryka nie widzi — na przykład model, który osiąga dobrą accuracy, ale reaguje na cechę techniczną zamiast na sygnał merytoryczny.
+Sprawdzają, czy zmiana, która według wymagań nie powinna mieć znaczenia, pozostawia wynik bez zmian. Na przykład w klasyfikatorze opinii:
+
+| Wejście | Oczekiwana predykcja |
+|---|---|
+| „Produkt jest świetny” | pozytywna |
+| „PRODUKT JEST ŚWIETNY” | również pozytywna |
+
+Test podaje oba teksty **temu samemu modelowi** i porównuje odpowiedzi; nie trenuje dwóch modeli. Ma sens, jeśli dla danego zadania ustalono, że wielkość liter nie powinna wpływać na klasyfikację.
+
+Inny przykład to dodanie kolumny technicznej, np. `numer_wiersza`, do danych wejściowych. Jeśli system ma ją ignorować, predykcja dla tego samego przypadku powinna pozostać taka sama. Test może wykryć sytuację, w której kod przygotowujący dane przypadkowo przekazuje tę kolumnę do modelu. Sprawdzamy wtedy przygotowanie danych **razem z modelem**. Jeżeli jednak kontrakt usługi zabrania dodatkowych kolumn, poprawnym wynikiem może być czytelny błąd zamiast predykcji.
+
+### Testy kierunkowe
+
+Sprawdzają, czy zmiana danych wpływa na wynik w wymaganym kierunku. Załóżmy, że wymaganiem systemu oceny ryzyka kredytowego jest: przy niezmienionych pozostałych danych zwiększenie zaległego zadłużenia nie może zmniejszać przewidywanego ryzyka.
+
+| Zaległe zadłużenie | Przykładowe przewidywane ryzyko |
+|---|---|
+| 100 zł | 20% |
+| 500 zł | 35% |
+
+Test przechodzi, ponieważ ryzyko nie spadło. Gdyby drugi wynik wyniósł 10%, test by zawiódł. Taki kierunek musi wynikać z wymagania dotyczącego zadania — sama korelacja cechy z wynikiem nie gwarantuje, że model będzie się tak zachowywał.
+
+### Testy minimalnej funkcjonalności
+
+Sprawdzają przygotowany zestaw prostych, ważnych przypadków, dla których znamy oczekiwaną odpowiedź. Przykładowo klasyfikator opinii powinien rozpoznać „Uwielbiam ten produkt” jako opinię pozytywną, a „Produkt jest beznadziejny” jako negatywną.
+
+Taki test jest przydatny, gdy chcemy upewnić się, że model radzi sobie z podstawowymi przypadkami. Wysoka metryka na całym zbiorze nie gwarantuje, że poprawnie obsługuje każdy ważny rodzaj danych.
+
+### Kiedy uruchamia się te testy?
+
+To automatyczne testy przygotowane przez zespół, a nie osobne metryki. Można je uruchamiać lokalnie podczas pracy nad kodem, w CI przy pull requeście przed mergem oraz po wytrenowaniu nowego modelu, przed jego wdrożeniem. Jeśli odpowiednio skonfigurujemy CI, nieudany test może zablokować merge. Sam rodzaj testu nie decyduje jednak o tym, kiedy zostanie uruchomiony: szybkie testy można wykonywać przy każdej zmianie, a droższe np. po treningu.
 
 ## 6. Testy kruche
 
-Test kruchy to test, który potrafi zawieść bez zmiany w kodzie. W ML powstaje najczęściej z trzech powodów:
+**Nie chcemy tworzyć kruchych testów** — ta sekcja pokazuje, jak je rozpoznać i naprawić. Kruchy test zawodzi z powodu niezwiązanej z wymaganiem drobnej zmiany albo niekontrolowanego czynnika, a nie dlatego, że sprawdzana funkcja rzeczywiście przestała działać poprawnie. Szczególnym przypadkiem jest test, który raz przechodzi, a raz zawodzi przy tym samym kodzie.
 
-| Przyczyna | Objaw | Naprawa |
-|---|---|---|
-| Brak ustalonego ziarna | test przechodzi co drugi raz | ustalone ziarno w podziale i modelu |
-| Porównanie liczb zmiennoprzecinkowych | `assert 0.1 + 0.2 == 0.3` zawodzi | porównanie z tolerancją |
-| Próg dopasowany do wyniku | każda drobna zmiana wywraca test | próg wynikający z wymagań, z zapasem |
-| Zależność od czasu lub kolejności | test zawodzi po północy albo po zmianie kolejności | jawne dane wejściowe, brak stanu globalnego |
+Takie wyniki utrudniają pracę: jeśli test w CI często zgłasza fałszywy alarm, zespół może zacząć ignorować także prawdziwe błędy. Poniżej są przykłady, dlaczego tak się dzieje i co można z tym zrobić.
 
-Test kruchy jest gorszy niż brak testu, bo uczy zespół ignorowania czerwonego wyniku. Jeżeli test bywa czerwony bez powodu, należy go naprawić albo usunąć — nie „uruchomić jeszcze raz”.
+### Losowość w treningu lub podziale danych
+
+Test dzieli dane losowo, trenuje model i sprawdza, czy osiąga wymagany wynik. Przy jednym podziale trafiają do zbioru kontrolnego łatwiejsze przykłady i test przechodzi; przy innym trafiają trudniejsze i test zawodzi, mimo że kod się nie zmienił.
+
+**Jak naprawić:** używać ustalonego, wersjonowanego zbioru kontrolnego oraz ustalić ziarno losowości tam, gdzie test losuje dane lub trenuje model. Ziarno pozwala odtworzyć losowanie; nie gwarantuje jednak identycznych wyników we wszystkich bibliotekach i środowiskach. Jeśli celem jest ocena stabilności modelu dla różnych podziałów, należy sprawdzić ją osobno, zamiast polegać na jednym przypadkowym podziale.
+
+### Dokładne porównywanie liczb
+
+Test sprawdza, czy obliczona metryka jest **dokładnie** równa `0.8`. Obliczenia zmiennoprzecinkowe mogą jednak zwrócić wartość bardzo bliską, np. `0.7999999999999999`, mimo że wynik jest poprawny z punktu widzenia wymagań.
+
+**Jak naprawić:** porównywać wyniki z odpowiednio małą tolerancją, np. sprawdzić, czy różnica od oczekiwanej wartości jest mniejsza niż `0.000001`. Tolerancja powinna wynikać z wymaganej dokładności, a nie ukrywać istotnego błędu.
+
+### Próg ustawiony na granicy aktualnego wyniku
+
+Model osiąga macro F1 równe `0.901`, więc ktoś ustawia próg testu na `0.901`. Po drobnej zmianie wynik spada do `0.900` i test zawodzi, choć wymaganie projektu nadal jest spełnione: macro F1 ma wynosić co najmniej `0.90`.
+
+**Jak naprawić:** ustalić próg na podstawie wymagań projektu, a nie dopasowywać go do bieżącego wyniku. Jeśli wynik naprawdę spadnie poniżej wymaganego `0.90`, test **powinien** zawieść — nie należy wtedy obniżać progu tylko po to, by go zazielenić.
+
+### Zależność od czasu lub kolejności
+
+Test sprawdza, czy przygotowanie danych wybiera rekordy z ostatnich 30 dni. Jeśli korzysta z rzeczywistej daty, ten sam rekord może raz należeć do wybranego okresu, a kolejnego dnia już nie; wynik testu zmieni się mimo braku zmiany kodu.
+
+**Jak naprawić:** przekazać do testowanej funkcji ustaloną datę i przygotować jawne dane testowe. Podobnie, jeśli kolejność rekordów nie jest częścią wymagania, należy porównywać wyniki bez zależności od przypadkowej kolejności.
+
+Gdy test zawiedzie, najpierw sprawdź, czy wykrył rzeczywisty problem. Jeśli przyczyną jest kruchość, popraw dane, warunek lub sposób uruchomienia testu tak, aby nadal sprawdzał ważne wymaganie. Samo ponowne uruchomienie może ukryć problem, ale go nie naprawia.
 
 ## 7. Testy własności
 
