@@ -42,7 +42,75 @@ Pytania rozstrzygające:
 
 ## 3. Kontrakt usługi
 
-Kontrakt to jawna umowa między modelem a jego konsumentami. Obejmuje strukturę żądania, strukturę odpowiedzi, kody błędów i wersję.
+### Czym jest API?
+
+**API (interfejs programistyczny)** to sposób, w jaki jedna aplikacja może poprosić drugą o wykonanie zadania. Użytkownik klika przycisk, a aplikacja wysyła żądanie do usługi. API mówi aplikacji, **gdzie wysłać dane, jak je zapisać i jakiej odpowiedzi się spodziewać**. Aplikacja nie musi wiedzieć, jak działa model — to usługa uruchamia go w swoim kodzie.
+
+**Przykład z ćwiczenia:** użytkownik wpisuje cztery wymiary irysa i klika „Rozpoznaj gatunek”. Aplikacja wysyła żądanie HTTP `POST /v1/predict` (`/v1/predict` to ścieżka do operacji przewidywania, czyli endpoint) z danymi w formacie JSON:
+
+```json
+{
+  "records": [
+    {
+      "sepal_length_cm": 5.1,
+      "sepal_width_cm": 3.5,
+      "petal_length_cm": 1.4,
+      "petal_width_cm": 0.2
+    }
+  ]
+}
+```
+
+Przykładowa odpowiedź `200 OK` zawiera przewidywany gatunek oraz informacje o wersjach i żądaniu:
+
+```json
+{
+  "contract_version": "v1",
+  "model_version": "1.0.0",
+  "request_id": "c29b232e-82a1-4ad0-9c88-60948e77f638",
+  "predictions": [{"prediction": 0, "label": "setosa"}]
+}
+```
+
+Aplikacja odczytuje `label` i wyświetla „Przewidywany gatunek: setosa”. Jeśli brakuje wymaganego pomiaru, usługa zwraca `422` z opisem błędu, a model nie jest wywoływany.
+
+```mermaid
+sequenceDiagram
+    actor U as Użytkownik
+    participant A as Aplikacja
+    box Usługa predykcyjna
+        participant API as FastAPI
+        participant V as Walidacja (Pydantic)
+        participant P as Kod predykcji
+        participant M as Wczytany model
+        participant L as Log usługi
+    end
+    U->>A: Wpisuje wymiary i klika „Rozpoznaj gatunek”
+    A->>API: POST /v1/predict z pomiarami w JSON
+    API->>V: Sprawdź wymagane pola, typy i zakresy
+    alt Dane niezgodne z kontraktem
+        V-->>API: Szczegóły błędu
+        API-->>A: HTTP 422 z opisem błędu
+        A-->>U: Wyświetla komunikat o błędnych danych
+    else Dane poprawne
+        V-->>API: Zweryfikowane dane
+        API->>API: Nadaj identyfikator żądania
+        API->>P: Przekaż pomiary do predykcji
+        P->>P: Dopasuj nazwy i kolejność kolumn do modelu
+        P->>M: Oblicz predykcję
+        M-->>P: Numer klasy
+        P-->>API: Numer klasy i nazwa gatunku
+        API->>L: Zapisz ID, wersje i czas, bez wartości pomiarów
+        API-->>A: HTTP 200 z wynikiem, wersjami i ID żądania
+        A-->>U: Wyświetla „Przewidywany gatunek: setosa”
+    end
+```
+
+Aplikacja i użytkownik na diagramie są ilustracją. W notebooku to kod w Pythonie wysyła żądanie i odczytuje odpowiedź. Walidacja, kod predykcji i model to części tej samej usługi, a nie osobne serwery.
+
+### Co ustala kontrakt?
+
+**Kontrakt API** to jawna umowa między usługą a aplikacjami, które z niej korzystają. Obejmuje operacje, strukturę i znaczenie danych w żądaniach i odpowiedziach, kody błędów oraz wersję.
 
 Zasady:
 
@@ -53,16 +121,80 @@ Zasady:
 
 ### Zgodność wsteczna
 
-| Zmiana | Zgodna wstecz? |
-|---|---|
-| dodanie **opcjonalnego** pola żądania | tak |
-| dodanie pola odpowiedzi | zwykle tak |
-| usunięcie pola odpowiedzi | **nie** |
-| zmiana typu pola | **nie** |
-| zaostrzenie walidacji istniejącego pola | **nie** |
-| zmiana znaczenia wartości przy tej samej nazwie | **nie**, i jest to najgorszy wariant, bo niewidoczny |
+**Zgodność wsteczna** oznacza, że po aktualizacji API **aplikacja, która już z niego korzysta, nadal działa poprawnie bez zmiany swojego kodu**. „Wsteczna” dlatego, że to **nowe API** ma nadal obsługiwać **stare aplikacje**.
 
-Zmiana łamiąca kontrakt wymaga nowej wersji ścieżki i okresu, w którym działają obie. Sam fakt, że model jest lepszy, nie uprawnia do zepsucia integracji u konsumentów.
+W osobnym, uproszczonym przykładzie załóżmy, że aplikacja wysyła do `/v1/predict` samą długość płatka: `{"petal_length": 4.7}`, a API odpowiada `{"species": "versicolor", "confidence": 0.92}`. Aplikacja wyświetla nazwę gatunku i pokazuje `0.92` jako `92%`. To, co wysyła i czego oczekuje w odpowiedzi, jest częścią **kontraktu API**, czyli umowy między aplikacją a usługą.
+
+| Co zmieniamy w API? | Co się stanie ze starą aplikacją? |
+|---|---|
+| Dodajemy **opcjonalne** pole `include_details` do żądania | **Działa.** Aplikacja nie wie o nowym polu, ale nie musi go wysyłać. |
+| Dodajemy `model_version` do odpowiedzi | **Zwykle działa.** Aplikacja nadal znajduje swoje pola. Wyjątkiem jest aplikacja, która odrzuca odpowiedzi z nieznanymi polami. |
+| Usuwamy `species` z odpowiedzi | **Nie działa poprawnie.** Aplikacja nie ma skąd wziąć nazwy gatunku. |
+| Zmieniamy `confidence` z liczby `0.92` na tekst `"0.92"` | **Łamiemy umowę.** Aplikacja oczekuje liczby, a dostaje tekst. |
+| Zaostrzamy walidację, np. odrzucamy długości poniżej `5` | **Nie działa dla części danych.** Żądanie z `4.7`, które wcześniej przechodziło, teraz kończy się błędem. |
+| Zmieniamy skalę `confidence` z `0–1` na `0–100` | **Aplikacja może nie zgłosić błędu, ale pokaże zły wynik.** Dostanie liczbę `92` i przeliczy ją po staremu, wyświetlając `9200%`. |
+
+Dlatego zmianę łamiącą umowę można wprowadzić pod `/v2/predict`, a `/v1/predict` zostawić na czas migracji. **Można wymienić model pod `/v1` bez zmiany wersji API** — nowy model może zwracać inne przewidywania, byle aplikacja nadal mogła wysyłać te same żądania i poprawnie rozumieć odpowiedzi.
+
+### FastAPI: z czego składa się usługa w Pythonie?
+
+**FastAPI** to framework Pythona do budowania API działających przez HTTP. Łączy adres i metodę żądania z funkcją w Pythonie, sprawdza dane wejściowe przy pomocy Pydantic i odsyła wynik jako JSON. FastAPI nie przewiduje gatunku irysa — robi to model wywołany przez kod ćwiczenia.
+
+**Obiekt aplikacji i trasy.** `app = FastAPI(...)` tworzy aplikację, a dekorator `@app.get("/health")` mówi: „gdy nadejdzie `GET /health`, uruchom funkcję `health`”.
+
+```python
+from fastapi import FastAPI
+
+app = FastAPI(title="Iris service", version="v1")
+
+@app.get("/health")
+def health() -> dict:
+    return {"status": "alive", "contract_version": "v1"}
+```
+
+**Schematy danych (Pydantic).** `PredictRequest` opisuje to, co klient wysyła, a `PredictResponse` — to, co dostaje. To modele *danych*, nie modele ML. Na przykład ujemna długość płatka zostanie odrzucona kodem `422`, zanim ruszy predykcja.
+
+```python
+from pydantic import BaseModel, Field
+
+class IrisRecord(BaseModel):
+    sepal_length_cm: float = Field(ge=0, le=20)
+    sepal_width_cm: float = Field(ge=0, le=20)
+    petal_length_cm: float = Field(ge=0, le=20)
+    petal_width_cm: float = Field(ge=0, le=20)
+
+class PredictRequest(BaseModel):
+    records: list[IrisRecord] = Field(min_length=1, max_length=100)
+
+class Prediction(BaseModel):
+    prediction: int
+    label: str
+
+class PredictResponse(BaseModel):
+    contract_version: str
+    model_version: str
+    request_id: str
+    predictions: list[Prediction]
+```
+
+**Funkcja obsługująca żądanie.** FastAPI zamienia odebrany JSON na `PredictRequest`, a następnie wywołuje `predict`. Funkcja `score` wywołuje wczytany model, a `response_model` określa schemat, według którego FastAPI sprawdza i przygotowuje odpowiedź JSON. Poniżej skrót kodu z notebooka, bez wczytywania modelu i logowania:
+
+```python
+from uuid import uuid4
+
+from scoring import score
+
+@app.post("/v1/predict", response_model=PredictResponse)
+def predict(request: PredictRequest) -> dict:
+    return {
+        "contract_version": "v1",
+        "model_version": MODEL_VERSION,
+        "request_id": str(uuid4()),
+        "predictions": score(MODEL, [item.model_dump() for item in request.records]),
+    }
+```
+
+**Serwer i dokumentacja.** W ćwiczeniu aplikację uruchamia **Uvicorn**, czyli serwer nasłuchujący na wybranym porcie. Zapis `uvicorn app:app` oznacza „wczytaj obiekt `app` z pliku `app.py`”. Po uruchomieniu usługi otwórz `BASE_URL + "/docs"` w przeglądarce: FastAPI generuje tam dokumentację, w której możesz wypróbować `POST /v1/predict`.
 
 ## 4. Opóźnienie, przepustowość i koszt
 
